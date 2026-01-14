@@ -1,0 +1,13 @@
+{
+  "name": "voice-game-tools",
+  "version": "1.0.0",
+  "description": "Voice Command Training Tool for Games",
+  "main": "index.html",
+  "scripts": {
+    "start": "npx serve ."
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "serve": "^14.2.1"
+  }
+}

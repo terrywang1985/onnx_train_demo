@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voice Game Tools - 语音指令训练全流程</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.15.0/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.18.0/dist/ort.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/meyda@5.6.0/dist/web/meyda.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        .page { display: none; }
+        .page.active { display: block; }
+        .recording-pulse { animation: pulse 1.5s infinite; }
+        @keyframes pulse {
+            0% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.1); opacity: 0.7; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+        .stickman {
+            transition: all 0.3s ease;
+        }
+        .hadouken-active {
+            filter: drop-shadow(0 0 15px #3b82f6);
+            transform: translateX(20px) scale(1.1);
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-gray-100 min-h-screen">
+    <!-- 导航栏 -->
+    <nav class="bg-gray-800 border-b border-gray-700 p-4 sticky top-0 z-50">
+        <div class="max-w-7xl mx-auto flex justify-between items-center">
+            <h1 class="text-xl font-bold bg-gradient-to-r from-blue-400 to-purple-500 bg-clip-text text-transparent">
+                Voice Game Master
+            </h1>
+            <div class="flex space-x-6">
+                <button onclick="showPage('harvester')" class="nav-link text-blue-400 border-b-2 border-blue-400 pb-1">智能收割机</button>
+                <button onclick="showPage('lab')" class="nav-link text-gray-400 hover:text-blue-300">训练实验室</button>
+                <button onclick="showPage('calibrate')" class="nav-link text-gray-400 hover:text-blue-300">三声校准</button>
+                <button onclick="showPage('sandbox')" class="nav-link text-gray-400 hover:text-blue-300">试炼模拟场</button>
+            </div>
+        </div>
+    </nav>
+
+    <main class="max-w-7xl mx-auto p-6">
+        
+        <!-- 页面一：智能音频收割机 -->
+        <section id="harvester" class="page active">
+            <div class="flex justify-between items-end mb-6">
+                <div>
+                    <h2 class="text-3xl font-bold mb-2 text-white">智能音频收割机</h2>
+                    <p class="text-gray-400">数据驱动未来：长录音自动化切分与特征提取</p>
+                </div>
+                <div class="flex gap-4">
+                    <button id="recordBtn" class="bg-red-600 hover:bg-red-700 px-6 py-3 rounded-full font-bold flex items-center gap-2 transition-all">
+                        <i class="fas fa-microphone"></i> <span>开始长录音模式</span>
+                    </button>
+                    <button id="noiseBtn" class="bg-gray-600 hover:bg-gray-500 px-6 py-3 rounded-full font-bold flex items-center gap-2 transition-all">
+                        <i class="fas fa-volume-mute"></i> <span>采集静音样本</span>
+                    </button>
+                    <button id="stopBtn" class="hidden bg-gray-600 hover:bg-gray-500 px-6 py-3 rounded-full font-bold flex items-center gap-2">
+                        <i class="fas fa-stop"></i> 停止
+                    </button>
+                </div>
+            </div>
+
+            <!-- 实时波形图 -->
+            <div class="bg-black/50 border border-gray-700 rounded-xl p-4 mb-8 h-48 relative overflow-hidden">
+                <canvas id="waveformCanvas" class="w-full h-full"></canvas>
+                <div id="recordingStatus" class="absolute top-4 right-4 hidden items-center gap-2">
+                    <span class="w-3 h-3 bg-red-500 rounded-full recording-pulse"></span>
+                    <span class="text-sm font-mono text-red-500" id="timer">00:00</span>
+                </div>
+            </div>
+
+            <!-- 切分样本工作区 -->
+            <div id="harvestWorkspace" class="hidden">
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="text-xl font-semibold">精选切片区块 (<span id="sampleCount">0</span>)</h3>
+                    <div class="flex gap-3">
+                        <select id="tagSelect" class="bg-gray-800 border border-gray-700 rounded px-3 py-2 text-white outline-none">
+                            <option value="arugen">阿鲁根 (Arugen)</option>
+                            <option value="others">干扰项 (others)</option>
+                            <option value="noise">背景噪音 (noise)</option>
+                        </select>
+                        <button id="saveToDB" class="bg-green-600 hover:bg-green-700 px-6 py-2 rounded font-bold transition">保存样本</button>
+                    </div>
+                </div>
+                <div id="sampleGrid" class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
+                    <!-- 动态生成卡片 -->
+                </div>
+            </div>
+        </section>
+
+        <!-- 页面二：模型炼制实验室 -->
+        <section id="lab" class="page">
+            <div class="mb-8">
+                <h2 class="text-3xl font-bold mb-2 text-white">ONNX 模型训练</h2>
+                <p class="text-gray-400">使用 PyTorch 训练，导出 ONNX 格式</p>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                <!-- 样本统计 -->
+                <div class="bg-gray-800 rounded-xl p-6 border border-gray-700">
+                    <h3 class="text-xl font-bold mb-4 flex items-center gap-2">
+                        <i class="fas fa-database text-blue-400"></i> 样本统计
+                    </h3>
+                    <div class="space-y-4" id="statsList">
+                        <!-- 动态加载 -->
+                    </div>
+                    <p class="text-xs text-gray-500 mt-4">至少需要 10 个样本才能训练</p>
+                </div>
+
+                <!-- 训练控制台 -->
+                <div class="lg:col-span-2 space-y-6">
+                    <div class="bg-gray-800 rounded-xl p-6 border border-gray-700">
+                        <div class="flex justify-between items-center mb-6">
+                            <h3 class="text-xl font-bold">训练控制</h3>
+                            <button id="trainBtn" class="bg-purple-600 hover:bg-purple-700 px-8 py-3 rounded-lg font-bold flex items-center gap-2 transition opacity-50" disabled>
+                                <i class="fas fa-fire-alt"></i> 开始训练
+                            </button>
+                        </div>
+                        <div id="trainProgressContainer" class="hidden">
+                            <div class="flex justify-between text-xs text-gray-400 mb-1">
+                                <span id="trainStepName">准备中...</span>
+                                <span id="trainEpochStatus"></span>
+                            </div>
+                            <div class="w-full bg-gray-700 rounded-full h-2 mb-2">
+                                <div id="trainProgressBar" class="bg-purple-500 h-2 rounded-full transition-all" style="width: 0%"></div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div id="exportAction" class="hidden bg-green-900/20 border border-green-700/50 rounded-xl p-6">
+                        <p class="text-green-400 font-bold text-lg">✅ 模型已生成</p>
+                        <p class="text-sm text-gray-400 mt-2">文件：voice_model.onnx</p>
+                        <p class="text-sm text-gray-400">现在可以去试炼场测试效果</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 页面三：玩家三声校准 -->
+        <section id="calibrate" class="page">
+            <div class="mb-8">
+                <h2 class="text-3xl font-bold mb-2 text-white">英雄三声校准</h2>
+                <p class="text-gray-400">注入玩家个人语音 DNA，让模型只认你的声音</p>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-4 gap-8">
+                <!-- 第一步：加载底座 -->
+                <div class="bg-gray-800 rounded-xl p-6 border border-gray-700 h-fit">
+                    <h3 class="text-lg font-bold mb-4">1. 唤醒灵魂</h3>
+                    <div id="calibrateModelStatus" class="p-4 border-2 border-dashed border-gray-600 rounded-lg text-center cursor-pointer hover:border-blue-500 transition">
+                         <i class="fas fa-upload text-2xl text-gray-500 mb-2"></i>
+                         <p class="text-xs text-gray-400">加载基础模型 ZIP</p>
+                         <input type="file" id="calibrateBaseUpload" class="hidden" accept=".zip">
+                    </div>
+                </div>
+
+                <!-- 第二步：三步校准 -->
+                <div class="lg:col-span-3 space-y-6">
+                    <!-- 录制可视化与倒计时 -->
+                    <div id="recordingOverlay" class="hidden bg-gray-900/80 border border-blue-500 rounded-xl p-4 flex items-center justify-between mb-4">
+                        <div class="flex items-center gap-4">
+                            <div id="countdown" class="text-4xl font-black text-blue-500 w-12 text-center">3</div>
+                            <div>
+                                <p id="recordingHint" class="text-white font-bold">准备...</p>
+                                <canvas id="calibrateWaveform" class="w-48 h-8"></canvas>
+                            </div>
+                        </div>
+                        <div class="flex gap-2">
+                             <span class="w-3 h-3 bg-red-500 rounded-full animate-pulse"></span>
+                             <span class="text-xs text-red-500 font-mono uppercase tracking-widest">Recording</span>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-3 gap-4">
+                        <div id="step1Card" class="bg-gray-800 border-2 border-gray-700 rounded-xl p-6 text-center opacity-50 transition-all relative">
+                            <button onclick="window.Calibrate.resetShot(0)" class="absolute top-2 right-2 text-gray-500 hover:text-white hidden reset-btn"><i class="fas fa-undo"></i></button>
+                            <div class="w-12 h-12 bg-blue-600 rounded-full flex items-center justify-center mx-auto mb-4 text-xl font-bold">1</div>
+                            <p class="font-bold mb-1">正常呼喊</p>
+                            <p class="text-xs text-gray-400">“阿鲁根”</p>
+                            <button id="shot1Btn" disabled class="mt-4 px-4 py-2 bg-blue-500 rounded-lg font-bold text-sm">录制</button>
+                        </div>
+                        <div id="step2Card" class="bg-gray-800 border-2 border-gray-700 rounded-xl p-6 text-center opacity-50 transition-all relative">
+                            <button onclick="window.Calibrate.resetShot(1)" class="absolute top-2 right-2 text-gray-500 hover:text-white hidden reset-btn"><i class="fas fa-undo"></i></button>
+                            <div class="w-12 h-12 bg-purple-600 rounded-full flex items-center justify-center mx-auto mb-4 text-xl font-bold">2</div>
+                            <p class="font-bold mb-1">高昂能量</p>
+                            <p class="text-xs text-gray-400">“阿鲁根！”</p>
+                            <button id="shot2Btn" disabled class="mt-4 px-4 py-2 bg-purple-500 rounded-lg font-bold text-sm">录制</button>
+                        </div>
+                        <div id="step3Card" class="bg-gray-800 border-2 border-gray-700 rounded-xl p-6 text-center opacity-50 transition-all relative">
+                            <button onclick="window.Calibrate.resetShot(2)" class="absolute top-2 right-2 text-gray-500 hover:text-white hidden reset-btn"><i class="fas fa-undo"></i></button>
+                            <div class="w-12 h-12 bg-pink-600 rounded-full flex items-center justify-center mx-auto mb-4 text-xl font-bold">3</div>
+                            <p class="font-bold mb-1">极速瞬发</p>
+                            <p class="text-xs text-gray-400">“阿鲁根”</p>
+                            <button id="shot3Btn" disabled class="mt-4 px-4 py-2 bg-pink-500 rounded-lg font-bold text-sm">录制</button>
+                        </div>
+                    </div>
+
+                    <div id="calibrationConsole" class="bg-gray-800 rounded-xl border border-gray-700 p-6 hidden">
+                        <div class="flex justify-between items-center">
+                            <div>
+                                <h3 class="text-xl font-bold text-blue-400">二次迁移学习中...</h3>
+                                <p class="text-sm text-gray-400">正在擦除冗余特征，精准适配您的音色</p>
+                            </div>
+                            <button id="startTrainCalib" class="px-6 py-2 bg-green-600 rounded-lg font-bold hidden">立即训练</button>
+                            <div id="calibrationProgress" class="text-4xl font-mono text-white">0%</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 页面四：试炼模拟场 -->
+        <section id="sandbox" class="page">
+            <!-- (Content remains largely the same but with improved logic) -->
+            <div class="mb-8">
+                <h2 class="text-3xl font-bold mb-2 text-white">试炼模拟场</h2>
+                <p class="text-gray-400">拖入模型，实战验证你的招式</p>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-4 gap-8">
+                <!-- 模型加载区 -->
+                <div class="lg:col-span-1 border-2 border-dashed border-gray-700 rounded-xl p-6 flex flex-col items-center justify-center text-center" id="dropZone">
+                    <i class="fas fa-brain text-4xl text-gray-500 mb-4"></i>
+                    <p class="text-gray-300">ONNX 模型状态</p>
+                    <p class="text-xs text-gray-500 mt-2">自动加载 voice_model.onnx</p>
+                    <button id="reloadModelBtn" class="mt-4 px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded text-sm font-bold transition">
+                        🔄 重新加载模型
+                    </button>
+                </div>
+
+                <!-- 模拟器 -->
+                <div class="lg:col-span-3 bg-gray-800 rounded-xl border border-gray-700 p-8 flex flex-col items-center">
+                    <div id="scoreDisplay" class="w-full flex justify-between mb-8 opacity-50">
+                        <div class="text-center">
+                            <div class="text-xs text-blue-400 uppercase font-bold tracking-widest mb-1">ARUGEN SCORE</div>
+                            <div id="scoreArugen" class="text-4xl font-mono">0.00</div>
+                        </div>
+                        <div class="text-center">
+                            <div class="text-xs text-red-400 uppercase font-bold tracking-widest mb-1">OTHERS SCORE</div>
+                            <div id="scoreOthers" class="text-4xl font-mono">0.00</div>
+                        </div>
+                    </div>
+
+                    <!-- 游戏画面 -->
+                    <div class="relative w-full h-80 bg-gray-900 rounded-lg overflow-hidden border border-gray-700 flex items-center justify-center">
+                        <!-- 实时波形显示 -->
+                        <canvas id="sandboxWaveform" class="absolute top-0 left-0 w-full h-16 opacity-50"></canvas>
+                        
+                        <div id="stickmanContainer" class="relative">
+                            <!-- 火柴人 (SVG) -->
+                            <svg class="stickman w-24 h-48" viewBox="0 0 100 200" fill="none" stroke="white" stroke-width="8">
+                                <circle cx="50" cy="30" r="20" /> <!-- 头 -->
+                                <line x1="50" y1="50" x2="50" y2="120" /> <!-- 躯干 -->
+                                <line x1="50" y1="70" x2="20" y2="100" /> <!-- 左手 -->
+                                <line x1="50" y1="70" x2="80" y2="100" /> <!-- 右手 -->
+                                <line x1="50" y1="120" x2="30" y2="180" /> <!-- 左脚 -->
+                                <line x1="50" y1="120" x2="70" y2="180" /> <!-- 右脚 -->
+                            </svg>
+                            <!-- 波动拳特效 (Hidden by default) -->
+                            <div id="hadouken" class="absolute left-full top-1/4 w-32 h-32 hidden">
+                                <div class="w-full h-full bg-blue-500 rounded-full blur-xl opacity-60 animate-pulse"></div>
+                                <div class="absolute inset-4 bg-white rounded-full blur-md"></div>
+                            </div>
+                        </div>
+                        
+                        <!-- 提示条 -->
+                        <div id="feedbackBanner" class="absolute bottom-4 left-0 right-0 text-center py-2 px-4 bg-black/60 hidden">
+                            <span id="feedbackText" class="text-blue-400 font-bold"></span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- JS 脚本入口 -->
+    <script src="db.js"></script>
+    <script src="utils.js"></script>
+    <script src="harvester.js"></script>
+    <script src="lab.js"></script>
+    <script src="calibrate.js"></script>
+    <script src="sandbox.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>

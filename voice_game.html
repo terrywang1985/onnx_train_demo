@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>监控台 4.0 - 实时回放与音量校验</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/speech-commands"></script>
+    <style>
+        body { background: #0f172a; color: #f8fafc; font-family: sans-serif; display: flex; flex-direction: column; align-items: center; padding: 20px; }
+        .dashboard { width: 900px; background: #1e293b; padding: 25px; border-radius: 12px; border: 1px solid #334155; }
+        .monitor-box { background: #000; padding: 10px; border-radius: 8px; margin-bottom: 20px; }
+        .sample-group { margin: 20px 0; padding: 15px; background: #2d3748; border-radius: 8px; }
+        .btn { padding: 12px 20px; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; margin: 5px; }
+        .btn-rec { background: #ef4444; color: white; }
+        .btn-play { background: #38bdf8; color: #000; font-size: 12px; padding: 5px 10px; }
+        /* 录制进度条 */
+        #rec-progress { width: 100%; height: 4px; background: #444; margin-top: 5px; display: none; }
+        #rec-fill { height: 100%; width: 0%; background: #ff4757; transition: width 1s linear; }
+        #status-msg { font-size: 20px; color: #fbbf24; text-align: center; margin: 10px 0; height: 30px; }
+        .sample-item { display: inline-block; margin: 5px; background: #475569; padding: 8px; border-radius: 4px; }
+    </style>
+</head>
+<body>
+
+<div class="dashboard">
+    <div id="status-msg">第一步：请授权麦克风并自检音量</div>
+    
+    <div class="monitor-box">
+        <div style="font-size:12px; color:#64748b; margin-bottom:5px;">实时音量检测 (确保说话时条会动)</div>
+        <div style="height:10px; background:#222; border-radius:5px; overflow:hidden;">
+            <div id="vol-bar" style="height:100%; width:0%; background:#38bdf8; transition:0.1s;"></div>
+        </div>
+    </div>
+
+    <button id="btn-init" class="btn-rec btn" style="width:100%">激活麦克风</button>
+
+    <div id="main-ui" style="display:none">
+        <div class="sample-group">
+            <div class="section-title">背景音采集 (请在安静时点)</div>
+            <div id="list-noise"></div>
+            <button id="btn-noise" class="btn">开始采集环境音</button>
+        </div>
+
+        <div class="sample-group">
+            <div class="section-title">“阿鲁根”大招采集 (喊出声才会计数)</div>
+            <div id="list-aru"></div>
+            <button id="btn-aru" class="btn" style="background:#f59e0b">开始采集 [阿鲁根]</button>
+            <div id="rec-progress"><div id="rec-fill"></div></div>
+        </div>
+
+        <button id="btn-train" class="btn" style="background:#22c55e; width:100%" disabled>第二步：开始训练</button>
+    </div>
+</div>
+
+<script>
+    let recognizer, transferRecognizer;
+    let audioCtx, analyser, dataArray, mediaRecorder;
+    let currentStream;
+
+    // 1. 初始化
+    document.getElementById('btn-init').onclick = async () => {
+        currentStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const source = audioCtx.createMediaStreamSource(currentStream);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        dataArray = new Uint8Array(analyser.frequencyBinCount);
+        
+        checkVolume();
+        
+        document.getElementById('status-msg').innerText = "加载识别引擎...";
+        recognizer = speechCommands.create('BROWSER_FFT');
+        await recognizer.ensureModelLoaded();
+        transferRecognizer = recognizer.createTransfer('final_v4');
+        
+        document.getElementById('btn-init').style.display = 'none';
+        document.getElementById('main-ui').style.display = 'block';
+        document.getElementById('status-msg').innerText = "就绪！请喊出阿鲁根";
+    };
+
+    // 2. 音量自检逻辑 (确信有声音)
+    let currentVol = 0;
+    function checkVolume() {
+        analyser.getByteFrequencyData(dataArray);
+        let sum = 0;
+        for(let i=0; i<dataArray.length; i++) sum += dataArray[i];
+        currentVol = sum / dataArray.length;
+        document.getElementById('vol-bar').style.width = Math.min(currentVol * 3, 100) + "%";
+        requestAnimationFrame(checkVolume);
+    }
+
+    // 3. 核心采集函数：带音量校验和真音频回放
+    async function collectProperly(label, listId) {
+        const status = document.getElementById('status-msg');
+        const fill = document.getElementById('rec-fill');
+        const progress = document.getElementById('rec-progress');
+
+        // 重置进度条
+        progress.style.display = 'block';
+        fill.style.width = '0%';
+        status.innerText = "🔴 录制中...请发声！";
+        
+        // 同时启动原生录音机用于回放
+        const recorder = new MediaRecorder(currentStream);
+        let chunks = [];
+        recorder.ondataavailable = e => chunks.push(e.data);
+        
+        // 记录此时的最大音量
+        let peakVol = 0;
+        const volChecker = setInterval(() => { if(currentVol > peakVol) peakVol = currentVol; }, 50);
+
+        recorder.start();
+        setTimeout(() => fill.style.width = '100%', 10);
+
+        // TFJS 采集
+        await transferRecognizer.collectExample(label);
+
+        // 停止录音
+        recorder.stop();
+        clearInterval(volChecker);
+        progress.style.display = 'none';
+
+        recorder.onstop = () => {
+            // 校验：如果峰值音量太小，认为没录上
+            if (label === 'arugen' && peakVol < 5) {
+                status.innerText = "❌ 太安静了，没录上，请重试！";
+                status.style.color = "#ef4444";
+                return;
+            }
+
+            const blob = new Blob(chunks, { type: 'audio/ogg; codecs=opus' });
+            const audioURL = URL.createObjectURL(blob);
+            
+            // 创建带播放功能的 UI
+            const item = document.createElement('div');
+            item.className = 'sample-item';
+            item.innerHTML = `<span>#${document.getElementById(listId).children.length+1}</span> `;
+            const playBtn = document.createElement('button');
+            playBtn.className = 'btn-play';
+            playBtn.innerText = '▶ 播放回放';
+            playBtn.onclick = () => { const a = new Audio(audioURL); a.play(); };
+            
+            item.appendChild(playBtn);
+            document.getElementById(listId).appendChild(item);
+            status.innerText = "✅ 采集成功，可点击回放确认";
+            status.style.color = "#22c55e";
+
+            if(transferRecognizer.countExamples()['arugen'] >= 3) 
+                document.getElementById('btn-train').disabled = false;
+        };
+    }
+
+    document.getElementById('btn-noise').onclick = () => collectProperly('_background_noise_', 'list-noise');
+    document.getElementById('btn-aru').onclick = () => collectProperly('arugen', 'list-aru');
+
+    document.getElementById('btn-train').onclick = async () => {
+        document.getElementById('status-msg').innerText = "AI 正在学习你的声音...";
+        await transferRecognizer.train({
+            epochs: 40,
+            callback: { onEpochEnd: (e, l) => console.log(l.loss) }
+        });
+        document.getElementById('status-msg').innerText = "训练完成！现在对着麦克风喊招！";
+        
+        transferRecognizer.listen(result => {
+            const labels = transferRecognizer.wordLabels();
+            if(result.scores[labels.indexOf('arugen')] > 0.9) {
+                document.body.style.background = "#1e3a8a";
+                setTimeout(() => document.body.style.background = "#0f172a", 200);
+            }
+        }, { probabilityThreshold: 0.8 });
+    };
+</script>
+</body>
+</html>

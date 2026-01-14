@@ -1,0 +1,14 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# IDE
+.vscode/
+
+# 旧数据集（WAV文件）
+dataset/
+
+# 临时文件
+*.onnx.data
+voice_model_temp.onnx*
